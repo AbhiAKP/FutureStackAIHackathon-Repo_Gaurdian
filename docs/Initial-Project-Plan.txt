@@ -1,0 +1,452 @@
+PLAN: Build “Repo Guardian” — AI Code Security Analyzer (LLM + Docker MCP Agents)
+0) Context & Goals
+
+You are Cline (Qwen 3 Coder 480B) running in VS Code. You will scaffold, implement, and debug a production-like MVP in 4 days.
+
+The product: Repo Guardian — a web app that:
+
+Accepts ZIP uploads of repos or a list of URLs (GitHub/GitLab),
+
+Runs security scans via Docker MCP agents (Gitleaks, Trivy, Semgrep, OpenSSF Scorecard, Cosign),
+
+Aggregates & normalizes findings to a unified schema,
+
+Uses Llama models (Cerebras Inference) to summarize, risk-score, and propose auto-fix patches (diffs),
+
+Lets users apply fixes, then produces a before/after report,
+
+Offers downloadable reports (JSON + HTML/PDF) and push to repo or download fixed repo as ZIP.
+
+Sponsor tech to highlight:
+
+Docker MCP Toolkit → each scanner is an agent container.
+
+Llama models (e.g., llama-3.3-70b or llama-4-scout-17b-*) → reasoning, summarization, patch generation.
+
+(Optional) Cerebras scale → run batches or long-context reasoning quickly.
+
+Qwen 480B is used by me to build & debug quickly. Inside the app, use Llama for user-facing analysis.
+
+If any step truly requires manual configuration (tokens, keys, OIDC, Git provider app setup), pause and output an exact step-by-step guide and wait for confirmation, then continue.
+
+1) Architecture (Monorepo)
+
+Top-level structure
+
+repo-guardian/
+  backend/                # FastAPI backend (Python)
+    app/
+      api/                # routers: repos, scan, fixes, reports, push
+      services/           # cloning, zips, job queue, report gen
+      agents/             # wrappers to call containers (gitleaks, trivy, semgrep, scorecard, cosign)
+      aggregator/         # normalization + merge logic
+      llm/                # llama client + prompt templates
+      models/             # pydantic schemas: Repo, Scan, Finding, Report
+      storage/            # local filesystem paths; workspace, artifacts
+      utils/
+    tests/
+    pyproject.toml
+    uv.lock (or poetry.lock)
+  frontend/               # React + Vite + Tailwind
+    src/
+      pages/              # Upload/Import, Actions, Results, Fix, Reports
+      components/
+      lib/
+    vite.config.ts
+    package.json
+    tailwind.config.ts
+  compose/                # Dockerfiles for agents & services
+    gitleaks/
+    trivy/
+    semgrep/
+    scorecard/
+    cosign/
+    backend/
+    frontend/
+  scripts/                # helper scripts (e2e seed, sample repos)
+  docs/
+    README.md
+    DEMO.md
+    API.md
+  docker-compose.yml
+  Makefile
+  .env.example
+
+
+Tech choices
+
+Backend: FastAPI (Python 3.11+), uvicorn, pydantic, httpx, jinja2 (for HTML report), optional weasyprint (PDF) or let browser print to PDF.
+
+Frontend: React + Vite + Tailwind, minimal clean UI.
+
+Orchestration: docker-compose; each scanner runs as an MCP agent container with a simple wrapper entrypoint.
+
+Persistence: Local FS workspace (e.g., backend/app/storage/workspace/<repoId>), artifacts in backend/app/storage/artifacts/<scanId>.
+
+Job handling: simple in-process queue or async tasks; scans are non-blocking with statuses.
+
+2) Unified Data Model
+
+Finding (normalized)
+
+{
+  "id": "string-uuid",
+  "source": "gitleaks|trivy|semgrep|scorecard|cosign",
+  "category": "secrets|deps|iac|sast|hygiene|provenance",
+  "severity": "info|low|medium|high|critical",
+  "rule_id": "string|nullable",
+  "title": "short human title",
+  "description": "what and why",
+  "file": "path/relative.ext",
+  "line": 123,
+  "cwe": "CWE-xxx|nullable",
+  "cve": "CVE-YYYY-XXXX|nullable",
+  "package": "name|nullable",
+  "version": "x.y.z|nullable",
+  "recommendation": "short concrete action",
+  "autofix": {
+    "available": true,
+    "diff": "unified diff or patch text"
+  },
+  "links": ["https://..."],
+  "confidence": 0.0
+}
+
+
+ScanResult
+
+{
+  "scan_id": "uuid",
+  "repo_id": "uuid",
+  "started_at": "iso",
+  "completed_at": "iso|nullable",
+  "status": "queued|running|complete|error",
+  "findings": [<Finding>],
+  "sbom_path": "path|nullable",
+  "metrics": {
+    "counts": { "secrets": 0, "deps": 0, "iac": 0, "sast": 0, "hygiene": 0, "provenance": 0 },
+    "severity": { "info":0, "low":0, "medium":0, "high":0, "critical":0 }
+  }
+}
+
+
+LLM Summary (for UI + report)
+
+{
+  "security_score": 0,
+  "top_risks": [
+    { "title": "...", "severity": "high", "reason": "...", "action": "..." }
+  ],
+  "deployment_safe": false,
+  "narrative": "2-4 paragraph exec summary"
+}
+
+3) External Tooling (Agents)
+
+Create Docker MCP agents with simple entrypoints producing JSON to stdout:
+
+Gitleaks (secrets-agent)
+
+Command: gitleaks detect --report-format json --no-banner --source /workdir
+
+Output → normalize to category: "secrets".
+
+Trivy (sca-iac-agent)
+
+Filesystem scan: trivy fs --format json --skip-db-update --quiet /workdir
+
+IaC config: trivy config --format json --quiet /workdir
+
+SBOM (optional): trivy sbom --format cyclonedx /workdir > /out/sbom.json
+
+Output → category: "deps" and/or "iac".
+
+Semgrep (sast-agent)
+
+Command: semgrep --config p/owasp-top-ten --json --quiet /workdir
+
+Output → category: "sast". If rule includes autofix, surface patch hunk.
+
+OpenSSF Scorecard (scorecard-agent)
+
+Command: scorecard --repo $REPO_URL --format json --show-details
+
+Output → category: "hygiene" (map checks to remediation).
+
+Sigstore Cosign (signing-agent) (optional for demo)
+
+After build, cosign sign <image> and cosign attach sbom --sbom <sbom.json> <image>
+
+cosign verify <image> outputs → category: "provenance".
+
+Each agent will:
+
+Mount /workdir (the repo checkout) read-only.
+
+Emit one JSON file to /out/<tool>.json and also stream JSON to stdout.
+
+Return non-zero exit for hard failures; exit 0 with "status":"ok|partial|error" in JSON.
+
+4) LLM Integration (inside the app)
+
+Use Llama via Cerebras Inference for user-facing intelligence:
+
+Endpoint wrapper: POST /llm/summarize and POST /llm/patch
+
+Models: Prefer llama-3.3-70b (or llama-4-scout-17b-instruct); expose LLAMA_MODEL_ID env.
+
+Prompts (templates):
+
+Summarize + Score: Provide merged findings JSON + SBOM summary. Ask for: security_score(0-100), top_risks[3-5], deployment_safe, narrative. Require strict JSON followed by a short narrative block.
+
+Patch Generation: Provide specific finding (file path, snippet with context, rule, recommendation). Ask for minimal unified diff only. If unsafe/ambiguous, respond with "autofix.available": false + explanation.
+
+5) Backend API (FastAPI)
+
+Implement these endpoints (OpenAPI docs enabled):
+
+Repo intake
+
+POST /api/repos/upload — form data: .zip. Returns repo_id.
+
+POST /api/repos/import — JSON: { "urls": ["https://github.com/..."] }. Returns repo_id per URL. Clones to workspace.
+
+GET /api/repos/{repo_id}/status — returns { exists, size, last_scan_id }.
+
+Scan
+
+POST /api/scan — JSON: { "repo_id": "...", "options": { "secrets": true, "deps": true, "iac": true, "sast": true, "hygiene": true, "provenance": false } }
+→ queues job, returns scan_id.
+
+GET /api/scan/{scan_id}/status — queued|running|complete|error + progress.
+
+GET /api/scan/{scan_id}/results — merged ScanResult JSON.
+
+GET /api/scan/{scan_id}/report.html — downloadable HTML.
+
+GET /api/scan/{scan_id}/report.json — downloadable JSON.
+
+GET /api/scan/{scan_id}/report.pdf — optional PDF.
+
+Fix
+
+POST /api/fix/plan — JSON: { "scan_id": "...", "selection": ["finding_id", ...] }
+→ asks Llama for diffs per finding; returns plan.
+
+POST /api/fix/apply — JSON: { "scan_id": "...", "plan_id": "...", "dry_run": false }
+→ applies diffs to workspace (or dry run). Returns before_after counts & patch bundle.
+
+GET /api/fix/{plan_id}/diff.zip — bundle of patches.
+
+Push / Export
+
+POST /api/export/zip — JSON: { "repo_id": "...", "include_fixes": true } → returns downloadable ZIP.
+
+POST /api/push — JSON: { "repo_id": "...", "target_repo_url": "...", "git_username": "...", "git_email": "...", "token": "..." }
+→ makes a branch and pushes; returns PR link if possible.
+Never log tokens. Store in memory only for request lifetime.
+
+6) Frontend (React + Vite)
+
+Pages & Flow
+
+Upload/Import
+
+Upload ZIP or paste multiple URLs.
+
+On success → toast “Repository imported successfully.” Show list with status.
+
+Actions (per repo)
+
+Toggle scans: [Secrets, Dependencies, IaC, Code (SAST), Repo Hygiene, Provenance].
+
+“Run scan” button (non-blocking). Show live status/progress.
+
+Results
+
+Cards: Security Score (from Llama), Top Risks, Deployment Safe Y/N.
+
+Tables by category with filters, severity chips, file links.
+
+Buttons: Download JSON, Download HTML/PDF.
+
+Fix
+
+Multi-select findings → “Generate Fix Plan”.
+
+Show diffs (monospace, +/- highlight).
+
+Apply (dry-run / apply). Show Before vs After metrics.
+
+Export / Push
+
+Buttons: Download Fixed Repo (ZIP), Push to Repo (fields for repo URL, PAT, user/email).
+
+After push, show PR link or branch.
+
+Design
+
+Tailwind, clean cards, skeleton loaders, error toasts.
+
+Use a simple component lib (optional) but keep deps minimal.
+
+7) Security & Privacy
+
+Never persist tokens or secrets beyond request scope. Mask in logs.
+
+Validate and sanitize repo URLs; disallow remote code execution.
+
+All file operations confined to a sandboxed workspace directory.
+
+Provide a DISCLAIMER (educational / demo use, user’s responsibility to apply changes).
+
+8) DevOps & Local Run
+
+docker-compose.yml runs:
+
+backend (FastAPI),
+
+frontend (Vite dev or static server in prod),
+
+agent images: gitleaks, trivy, semgrep, scorecard (spawned on demand or long-running service with volume mounts).
+
+Volumes:
+
+workspace for repos,
+
+artifacts for scan outputs/reports.
+
+Makefile shortcuts:
+
+make dev, make up, make down, make seed, make test.
+
+.env.example:
+
+CEREBRAS_API_KEY=...
+LLAMA_MODEL_ID=llama-3.3-70b
+BASE_URL=http://localhost:8000
+FRONTEND_URL=http://localhost:5173
+WORKSPACE_DIR=/app/storage/workspace
+ARTIFACTS_DIR=/app/storage/artifacts
+
+
+If Cosign keyless signing or OIDC is required for the demo, print a step-by-step manual setup for me to execute; then consume envs.
+
+9) Sample Prompts (Backend → Llama)
+
+Summarization & Scoring
+
+SYSTEM: You are a security analyst. Produce STRICT JSON followed by a short narrative. No extra text before JSON.
+USER: Given this findings JSON and optional SBOM, return:
+{
+  "security_score": 0-100 integer,
+  "top_risks": [{"title","severity","reason","action"} x3-5],
+  "deployment_safe": true/false,
+  "narrative": "2-4 paragraphs"
+}
+FINDINGS_JSON: <...>
+SBOM_SNIPPET: <...>
+
+
+Patch Generation
+
+SYSTEM: You are a code fixer. Output only a minimal unified diff for the specified file(s). If unsafe/ambiguous, say NO_PATCH in JSON.
+USER: Create a minimal patch for this issue:
+CONTEXT:
+  file: <path>
+  snippet: |
+    <surrounding lines>
+  rule: <id or name>
+  recommendation: <short>
+OUTPUT:
+  {
+    "autofix": { "available": true|false, "reason": "...", "diff": "..." }
+  }
+
+10) Acceptance Criteria (E2E)
+
+Upload a ZIP or import multiple URLs → see success toast and repo list.
+
+Run a scan with at least Gitleaks + Trivy + Semgrep + Scorecard agents.
+
+View merged results with filters; download JSON + HTML.
+
+See LLM summary with score, top risks, deploy-safe decision.
+
+Generate a fix plan (diffs visible), apply them, and observe improved metrics.
+
+Export fixed repo as ZIP and optionally push to a repo (manual token input).
+
+All of the above runnable via docker compose up locally.
+
+11) Execution Roadmap (Step-by-Step)
+
+Cline, follow these steps in order, pausing only when you need manual input or secrets:
+
+Scaffold monorepo (backend FastAPI + frontend React/Vite + compose folders).
+
+Implement backend models/schemas and OpenAPI.
+
+Implement repo intake (ZIP upload handling, multi-URL clone) + workspace layout.
+
+Write Dockerfiles for each agent and a launcher that:
+
+mounts /workdir and /out,
+
+executes the scan command,
+
+writes JSON to /out/<tool>.json,
+
+returns structured stdout.
+
+Implement aggregator to parse each tool’s JSON → Unified Finding objects.
+
+Implement scan orchestration:
+
+spawn agents (container run) per selected option,
+
+poll/status,
+
+merge outputs,
+
+produce ScanResult.
+
+Add Llama client (Cerebras Inference):
+
+env-based LLAMA_MODEL_ID, CEREBRAS_API_KEY,
+
+implement /llm/summarize and /llm/patch wrappers with the prompts above.
+
+Generate HTML report (Jinja2), link JSON/HTML/PDF downloads.
+
+Fix flow: /api/fix/plan → Llama diffs; /api/fix/apply → apply patches to workspace (safe write).
+
+Export & Push endpoints (ZIP builder; git push with user-supplied PAT; never persist token).
+
+Frontend: build pages & components; wire to backend; add toasts, loaders, diff viewer, code blocks.
+
+Add sample repos (script to fetch a test repo with known issues) for demo.
+
+README + DEMO.md with one-command run and a 2-minute demo script.
+
+12) What You Should Ask Me For (Manual Steps)
+
+Any API keys (Cerebras), Git PAT for push, or Cosign OIDC setup.
+
+If a tool image requires special flags on my machine (e.g., Docker permissions).
+
+If you need rate-limit friendly adjustments.
+
+When you need something, print a concise checklist (1..n) and wait.
+
+13) Coding Style & Quality
+
+Python: type hints, pydantic models, small cohesive modules, docstrings.
+
+JS/TS: functional components, clear state, minimal deps.
+
+Logs: structured, error paths explicit.
+
+Tests: a few happy-path API tests (scan + summarize + fix-plan).
+
+Security: never log secrets; validate inputs.

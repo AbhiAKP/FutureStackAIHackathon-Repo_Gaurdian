@@ -1,0 +1,85 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Repo Guardian Report</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    h1 { color: #333; }
+    .score { font-size: 1.5em; margin-bottom: 1em; }
+    .high { color: red; }
+    .medium { color: orange; }
+    .low { color: green; }
+    .progress-bar {
+      width: 100%;
+      height: 20px;
+      background-color: #e0e0e0;
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 1em;
+    }
+    .progress {
+      height: 100%;
+      border-radius: 10px;
+    }
+    .safe {
+      color: green;
+      font-weight: bold;
+    }
+    .unsafe {
+      color: red;
+      font-weight: bold;
+    }
+    table { border-collapse: collapse; width: 100%; margin-top: 1em; }
+    th, td { border: 1px solid #ccc; padding: 6px; }
+    th { background: #eee; }
+  </style>
+</head>
+<body>
+  <h1>Security Report</h1>
+  <div class="score-container">
+    <div class="score-label">Security Score: {{ summary.security_score }}</div>
+    <div class="progress-bar">
+      <div class="progress" style="width:{{ summary.security_score }}%;background-color:{{ 'red' if summary.security_score < 50 else 'orange' if summary.security_score < 75 else 'green' }};"></div>
+    </div>
+  </div>
+  <div class="deployment-status">
+    {% if summary.deployment_safe %}
+      <span class="safe">Deployment Safe: Yes</span>
+    {% else %}
+      <span class="unsafe">Deployment Safe: No</span>
+    {% endif %}
+  </div>
+  <p>{{ summary.narrative }}</p>
+  <h2>Findings</h2>
+  <table>
+    <tr><th>Tool</th><th>File</th><th>Line</th><th>Severity</th><th>Description</th><th>Recommendation</th></tr>
+    {% for f in findings %}
+    <tr>
+      <td>{{ f.tool }}</td>
+      <td>{{ f.file }}</td>
+      <td>{{ f.line }}</td>
+      <td class="{{ f.severity|lower }}">{{ f.severity }}</td>
+      <td>{{ f.description }}</td>
+      <td>{{ f.recommendation }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  
+  {% if sbom %}
+  <h2>Software Bill of Materials (SBOM)</h2>
+  <table>
+    <tr><th>Component</th><th>Version</th><th>License</th></tr>
+    {% for component in sbom.components %}
+    <tr>
+      <td>{{ component.name }}</td>
+      <td>{{ component.version }}</td>
+      <td>{{ component.license }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  
+</body>
+</html>

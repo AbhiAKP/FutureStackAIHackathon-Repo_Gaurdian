@@ -1,0 +1,74 @@
+servers:
+  - id: gitleaks-scanner
+    name: Gitleaks Scanner
+    description: Gitleaks secret detection scanner
+    url: http://gitleaks-mcp-server:8080
+    capabilities:
+      tools:
+        - name: run-scan
+          description: Run Gitleaks secret detection scan
+      resources:
+        - name: get-results
+          description: Get Gitleaks scan results
+
+  - id: trivy-scanner
+    name: Trivy Scanner
+    description: Trivy vulnerability scanner
+    url: http://trivy-mcp-server:8080
+    capabilities:
+      tools:
+        - name: run-scan
+          description: Run Trivy vulnerability scan
+      resources:
+        - name: get-results
+          description: Get Trivy scan results
+
+  - id: semgrep-scanner
+    name: Semgrep Scanner
+    description: Semgrep code analysis scanner
+    url: http://semgrep-mcp-server:8080
+    capabilities:
+      tools:
+        - name: run-scan
+          description: Run Semgrep code analysis scan
+      resources:
+        - name: get-results
+          description: Get Semgrep scan results
+
+  - id: scorecard-scanner
+    name: Scorecard Scanner
+    description: Scorecard repository analysis scanner
+    url: http://scorecard-mcp-server:8080
+    capabilities:
+      tools:
+        - name: run-scan
+          description: Run Scorecard repository analysis
+      resources:
+        - name: get-results
+          description: Get Scorecard scan results
+
+  - id: cosign-scanner
+    name: Cosign Scanner
+    description: Cosign signature verification scanner
+    url: http://cosign-mcp-server:8080
+    capabilities:
+      tools:
+        - name: run-scan
+          description: Run Cosign signature verification
+      resources:
+        - name: get-results
+          description: Get Cosign scan results
+
+  - id: patch-generator
+    name: Patch Generator
+    description: Patch generator for security fixes
+    url: http://patch-generator-server:8080
+    capabilities:
+      tools:
+        - name: generate-patch
+          description: Generate a patch file for a security finding
+        - name: apply-patch
+          description: Apply a patch file to fix a security vulnerability
+      resources:
+        - name: get-patch
+          description: Get generated patch file

@@ -1,0 +1,298 @@
+version: "3.9"
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../compose/backend/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./storage/workspace:/app/storage/workspace
+      - ./storage/artifacts:/app/storage/artifacts
+    environment:
+      - CEREBRAS_API_KEY=${CEREBRAS_API_KEY}
+      - LLAMA_MODEL_ID=${LLAMA_MODEL_ID}
+      - WORKSPACE_DIR=/app/storage/workspace
+      - ARTIFACTS_DIR=/app/storage/artifacts
+      - MCP_GATEWAY_URL=http://mcp-gateway:8081
+    depends_on:
+      - model-runner
+      - mcp-gateway
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - NODE_ENV=development
+      - VITE_BACKEND_URL=http://localhost:8000   # frontend calls backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:5173"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - repo-guardian-net
+
+  model-runner:
+    build:
+      context: ./compose/model-runner
+    platform: linux/arm64/v8
+    ports:
+      - "8081:8080"
+    environment:
+      - CEREBRAS_API_KEY=${CEREBRAS_API_KEY}
+      - LLAMA_MODEL_ID=${LLAMA_MODEL_ID}
+      - NO_PROXY=*
+    volumes:
+      - .env:/app/.env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - repo-guardian-net
+
+  mcp-gateway:
+    build:
+      context: ./compose/mcp-gateway
+    platform: linux/arm64/v8
+    ports:
+      - "8001:8081"
+    volumes:
+      - ./compose/mcp-gateway/config.yaml:/app/config.yaml
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  gitleaks:
+    build:
+      context: ./compose/gitleaks
+    platform: linux/arm64/v8
+    environment:
+      - WORKDIR=/workdir
+    volumes:
+      - ./storage/workspace:/workdir:ro
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "echo", "ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  trivy:
+    build:
+      context: ./compose/trivy
+    platform: linux/arm64/v8
+    environment:
+      - WORKDIR=/workdir
+    volumes:
+      - ./storage/workspace:/workdir
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "echo", "ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  semgrep:
+    build:
+      context: ./compose/semgrep
+    platform: linux/arm64/v8
+    environment:
+      - WORKDIR=/workdir
+    volumes:
+      - ./storage/workspace:/workdir:ro
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "echo", "ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  scorecard:
+    build:
+      context: ./compose/scorecard
+    platform: linux/arm64/v8
+    environment:
+      - WORKDIR=/workdir
+      - GITHUB_AUTH_TOKEN=${GITHUB_AUTH_TOKEN}
+    volumes:
+      - ./storage/workspace:/workdir:ro
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "echo", "ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  cosign:
+    build:
+      context: ./compose/cosign
+    platform: linux/arm64/v8
+    environment:
+      - WORKDIR=/workdir
+    volumes:
+      - ./storage/workspace:/workdir:ro
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "echo", "ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  gitleaks-mcp-server:
+    build:
+      context: ./compose
+      dockerfile: gitleaks/mcp-server/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8082:8080"
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  trivy-mcp-server:
+    build:
+      context: ./compose
+      dockerfile: trivy/mcp-server/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8083:8080"
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  semgrep-mcp-server:
+    build:
+      context: ./compose
+      dockerfile: semgrep/mcp-server/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8084:8080"
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  scorecard-mcp-server:
+    build:
+      context: ./compose
+      dockerfile: scorecard/mcp-server/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8085:8080"
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  cosign-mcp-server:
+    build:
+      context: ./compose
+      dockerfile: cosign/mcp-server/Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8086:8080"
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  security-analyzer-server:
+    build:
+      context: ./mcp-servers/security-analyzer-server
+    platform: linux/arm64/v8
+    ports:
+      - "3000:3000"
+    environment:
+      - CERTIFICATE_IDENTITY=${CERTIFICATE_IDENTITY:-https://github.com/nginx/nginx}
+      - CERTIFICATE_OIDC_ISSUER=${CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  patch-generator-server:
+    build:
+      context: ./mcp-servers/patch-generator-server
+      dockerfile: Dockerfile
+    platform: linux/arm64/v8
+    ports:
+      - "8087:8080"
+    volumes:
+      - ./storage/workspace:/workdir
+      - ./storage/artifacts:/out
+    networks:
+      - repo-guardian-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  repo-guardian-net:
+    driver: bridge
